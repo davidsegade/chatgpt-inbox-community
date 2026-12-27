@@ -3,7 +3,7 @@ test('plugin compilado: GitHub GET → bóveda, reintento, conflicto, secreto y 
  const files=new Map(),calls=[],notices=[];let saved;let responseStatus=200;
  class TFile{constructor(path){this.path=path}}class TFolder{}
  const payload={version:1,id:'integration-1',path:'ChatGPT Inbox/Pruebas/iPhone.md',content:'# Prueba real de contrato'};
- const sha='a'.repeat(40);
+ let sha='a'.repeat(40);
  const api={Modal:class{},FuzzySuggestModal:class{},Plugin:class{saveData(d){saved=JSON.parse(JSON.stringify(d));return Promise.resolve();}},PluginSettingTab:class{},Setting:class{},SecretComponent:class{},TFile,TFolder,Notice:class{constructor(s){notices.push(s)}},requestUrl:async req=>{calls.push(req);return {status:responseStatus,headers:{},json:req.url.includes('/contents/')?[{type:'file',name:'test.json',sha,size:100}]:{encoding:'base64',size:100,content:Buffer.from(JSON.stringify(payload)).toString('base64')}};}};
  const module={exports:{}};const document={hidden:false};
  vm.runInNewContext(fs.readFileSync('main.js','utf8'),{module,exports:module.exports,require:n=>{a.equal(n,'obsidian');return api;},AbortController,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,atob,document,window:{setTimeout,clearTimeout},Date,console});
@@ -13,7 +13,7 @@ test('plugin compilado: GitHub GET → bóveda, reintento, conflicto, secreto y 
   payload.path='Cartera/Prueba.md';await p.poll(true);a.equal(files.size,0);a.equal(p.history[0].state,'Bloqueada');
  p.settings.wholeVault=true;await p.permissionsChanged();a.ok(files.get(payload.path).startsWith(payload.content));a.ok(saved.ledger[payload.id]);a.ok(!JSON.stringify(saved).includes('fixture-not-real-token'));
  await p.poll(true);a.equal(files.size,1);
- payload.id='integration-2';payload.content='otra';await p.poll(true);a.ok(files.get(payload.path).startsWith('# Prueba real de contrato'));a.equal(saved.ledger[payload.id],undefined);a.match(p.status,/1 pendiente/);
+ payload.id='integration-2';payload.content='otra';sha='b'.repeat(40);await p.poll(true);a.ok(files.get(payload.path).startsWith('# Prueba real de contrato'));a.equal(saved.ledger[payload.id],undefined);a.match(p.status,/1 pendiente/);
  document.hidden=true;const n=calls.length;await p.poll(true);a.equal(calls.length,n);document.hidden=false;
  responseStatus=429;await p.poll(true);a.match(p.status,/429/);await p.poll(true);a.equal(calls.length,n+1);
  a.ok(calls.every(r=>r.method==='GET'&&r.url.startsWith('https://api.github.com/repos/davidsegade/obsidian-chatgpt-test/')));

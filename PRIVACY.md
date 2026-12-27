@@ -36,7 +36,8 @@ contact details before operating a public service. Hosting may cost money.
 
 ## GitHub mode
 
-Uses only GET requests to api.github.com for the repository chosen by the user.
+Uses only GET requests to api.github.com for the repository chosen by the user,
+unless the optional read copy described below is enabled.
 Requires a GitHub account and fine-grained read-only Contents token. Requests are
 stored in that repository and possibly its Git history until its owner removes
 them. GitHub's own policies apply. Never put private notes in a public repository.
@@ -76,3 +77,7 @@ Diagnostics are generated from an explicit allowlist: version numbers, transport
 ## Optional GitHub extensions in 0.5.0
 
 Editing/trash and binary attachments each require an explicit local permission switch, in addition to folder authorization. These switches are off by default. Requests may include prior-content hashes, new note text and original file bytes; the configured GitHub repository and its history retain data the sender uploads. The receiver downloads only from that repository, verifies attachment sizes/hashes locally and does not execute or extract files. Up to 20 MiB and 32 files are accepted per request. Existing different files are preserved as conflicts. Prior text and trashed notes are retained locally under `.trash/chatgpt-inbox/`; the inbox can restore them. Local operation receipts contain paths, hashes, states and timestamps. The read-only receiver does not upload these receipts or existing vault notes. The selected secret identifier is stored locally per device; the credential remains in Obsidian SecretStorage.
+
+## Read copy in GitHub (0.7.0)
+
+Off by default. When enabled, the Markdown notes and canvases of one chosen folder are uploaded to a branch of the configured private repository, except excluded paths and notes that appear to contain a credential. GitHub and anyone with access to that repository can read them, including earlier versions in its history. Turning the option off stops new uploads; it does not delete what was uploaded.

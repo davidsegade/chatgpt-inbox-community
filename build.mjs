@@ -15,3 +15,5 @@ await build({entryPoints:['ui.ts'],bundle:true,platform:'browser',format:'cjs',e
 await build({entryPoints:['reception.ts'],bundle:true,platform:'browser',format:'cjs',outfile:'reception.cjs'});
 
 await build({entryPoints:['extensions.ts'],bundle:true,platform:'browser',format:'cjs',external:['obsidian'],outfile:'extensions.cjs'});
+
+await build({entryPoints:['mirror.ts'],bundle:true,platform:'node',format:'cjs',outfile:'mirror.cjs'});
