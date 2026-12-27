@@ -8,8 +8,9 @@ import {allowed,MAX_BYTES,bytes,safePath,parseEnvelope,deliver,Ledger,digest,ran
 import {noteIdentity,stamp,stripIdentity,locateIdentity,recoverDelivery,markers} from './identity';
 import {sourcePath,inboxPath} from './source';
 import {relayOrigin,receiveRelay} from './relay-client';
-interface Settings { allowChanges:boolean;allowAttachments:boolean;allowRead:boolean;enabled:boolean; wholeVault:boolean; defaultFolder:string; roots:string[]; secret:string; interval:number; repository:string; branch:string; transport: string; relay:string; relaySecret:string; boundRelay:string; boundRelaySecret:string }
-const defaults:Settings={allowChanges:false,allowAttachments:false,allowRead:false,enabled:false,wholeVault:false,defaultFolder:'ChatGPT Inbox',roots:['ChatGPT Inbox'],secret:'chatgpt-inbox-community-github-read',interval:120,repository:'',branch:'main',transport:'relay',relay:'',relaySecret:'chatgpt-inbox-community-relay',boundRelay:'',boundRelaySecret:''};
+import {syncMirror,mirrorFolder,MirrorError,MirrorState,MirrorResponse} from './mirror';
+interface Settings { allowChanges:boolean;allowAttachments:boolean;allowRead:boolean;enabled:boolean; wholeVault:boolean; defaultFolder:string; roots:string[]; secret:string; interval:number; repository:string; branch:string; transport: string; relay:string; relaySecret:string; boundRelay:string; boundRelaySecret:string; mirror:boolean; mirrorBranch:string; mirrorFolder:string; mirrorExclude:string[] }
+const defaults:Settings={allowChanges:false,allowAttachments:false,allowRead:false,enabled:false,wholeVault:false,defaultFolder:'ChatGPT Inbox',roots:['ChatGPT Inbox'],secret:'chatgpt-inbox-community-github-read',interval:120,repository:'',branch:'main',transport:'relay',relay:'',relaySecret:'chatgpt-inbox-community-relay',boundRelay:'',boundRelaySecret:'',mirror:false,mirrorBranch:'copia-notas',mirrorFolder:'',mirrorExclude:[]};
 export interface DeliveryTest {key:string;path:string;relay:string;secret:string;state:string;id?:string}
 export interface HistoryEntry {operation?:string;backupPath?:string;restoredPath?:string;receiptPending?:boolean; source:string; path?:string; state:string; detail?:string; time:number; noteId?:string; contentHash?:string; legacyHash?:string; originalPath?:string }
 
@@ -51,20 +52,25 @@ export default class Inbox extends Plugin {
   lastSuccess=0; nextRetry=0; failures=0; failureCode:FailureCode|null=null; testing=false; deliveryTest:DeliveryTest|null=null;
   operationLedger:Record<string,mutations.MutationReceipt>={};attachmentLedger:Record<string,attachments.AttachmentReceipt>={};
   private githubSecretPending=false;
+  // Requests already settled in this session, by blob. Avoids downloading the
+  // whole queue on every check, which exhausts the hourly GitHub allowance.
+  private settled=new Set<string>();
+  mirrorStatus='Sin copiar todavía.';private mirrorState:MirrorState|null=null;private mirrorKey='';
   private epoch=0; private resumePending=false; private retryContext=''; private pendingRequests=new Set<AbortController>();
   async onload(){
     const raw:unknown=await this.loadData();
     const data=isRecord(raw)?raw:{};
     const settings=isRecord(data.settings)?data.settings:{};
     this.settings={...defaults,roots:[...defaults.roots],...(data.settings?{transport:'github'}:{})};
-    for(const key of ['defaultFolder','secret','repository','branch','transport','relay','relaySecret','boundRelay','boundRelaySecret'] as const){
+    for(const key of ['defaultFolder','secret','repository','branch','transport','relay','relaySecret','boundRelay','boundRelaySecret','mirrorBranch','mirrorFolder'] as const){
       if(typeof settings[key]==='string')this.settings[key]=settings[key];
     }
-    for(const key of ['enabled','wholeVault','allowChanges','allowAttachments','allowRead'] as const)if(typeof settings[key]==='boolean')this.settings[key]=settings[key];
+    for(const key of ['enabled','wholeVault','allowChanges','allowAttachments','allowRead','mirror'] as const)if(typeof settings[key]==='boolean')this.settings[key]=settings[key];
     if(typeof settings.interval==='number'&&Number.isFinite(settings.interval)&&settings.interval>=60&&settings.interval<=86400)this.settings.interval=settings.interval;
     if(Array.isArray(settings.roots))this.settings.roots=settings.roots.filter((root:unknown):root is string=>{
       try{safePath(root,false);return true;}catch{return false;}
     });
+    if(Array.isArray(settings.mirrorExclude))this.settings.mirrorExclude=settings.mirrorExclude.filter((rule:unknown):rule is string=>typeof rule==='string'&&!!rule);
     if(!settings.relaySecret)this.settings.relaySecret='chatgpt-inbox-community-'+randomToken();
     this.ledger=Object.create(null) as Ledger;
     if(isRecord(data.ledger))for(const [key,value] of Object.entries(data.ledger))if(typeof value==='string')this.ledger[key]=value;
@@ -176,12 +182,12 @@ export default class Inbox extends Plugin {
     }finally{this.testing=false;this.notifyUpdate();}
   }
   permittedRoots(){return this.settings.wholeVault?['*']:this.settings.roots;}
-  async permissionsChanged(){await this.persist();this.last=0;if(this.settings.enabled){if(this.running)this.retryPermissions=true;else await this.poll(true);}}
+  async permissionsChanged(){this.settled.clear();await this.persist();this.last=0;if(this.settings.enabled){if(this.running)this.retryPermissions=true;else await this.poll(true);}}
   private updateListeners=new Set<()=>void>();
   onUpdate(listener:()=>void){this.updateListeners.add(listener);return ()=>{this.updateListeners.delete(listener);};}
   private notifyUpdate(){for(const listener of this.updateListeners){try{listener();}catch{/* A view failure must not change delivery state. */}}}
   async persist(){
-    const snapshot={settings:{...this.settings,roots:[...this.settings.roots]},ledger:{...this.ledger},operationLedger:{...this.operationLedger},attachmentLedger:{...this.attachmentLedger},history:this.history.map(entry=>({...entry})),deliveryTest:this.deliveryTest?{...this.deliveryTest}:null};
+    const snapshot={settings:{...this.settings,roots:[...this.settings.roots],mirrorExclude:[...this.settings.mirrorExclude]},ledger:{...this.ledger},operationLedger:{...this.operationLedger},attachmentLedger:{...this.attachmentLedger},history:this.history.map(entry=>({...entry})),deliveryTest:this.deliveryTest?{...this.deliveryTest}:null};
     const save=this.saveQueue.catch(()=>{}).then(()=>this.saveData(snapshot)).catch(()=>{throw new ReceptionError('storage');});this.saveQueue=save;await save;
   }
   record(entry:Omit<HistoryEntry,'time'>){
@@ -302,6 +308,39 @@ export default class Inbox extends Plugin {
     }
     return r;
   }
+  private mirrorStorageKey(){return 'chatgpt-inbox-community:mirror-base:'+this.app.vault.getName()+':'+this.mirrorKey;}
+  private loadMirrorState():MirrorState{
+    const key=JSON.stringify([this.settings.repository,this.settings.mirrorBranch,this.settings.mirrorFolder]);
+    if(this.mirrorState&&this.mirrorKey===key)return this.mirrorState;
+    this.mirrorKey=key;const base:Record<string,string>=Object.create(null) as Record<string,string>;
+    try{const saved:unknown=JSON.parse(window.localStorage?.getItem(this.mirrorStorageKey())??'{}');if(isRecord(saved))for(const [path,sha] of Object.entries(saved))if(typeof sha==='string')base[path]=sha;}catch{/* Without a previous agreement nothing is deleted from the copy. */}
+    return this.mirrorState={base,hashes:new Map(),head:''};
+  }
+  /** One-way copy of one folder to a private branch. Failures never change reception. */
+  async copyNotes(manual:boolean,epoch=this.epoch):Promise<void>{
+    if(!this.settings.mirror||this.settings.transport!=='github')return;
+    const snapshot=()=>JSON.stringify([this.connectionKey(),this.settings.mirror,this.settings.mirrorBranch,this.settings.mirrorFolder]),started=snapshot();
+    const live=()=>{this.active(epoch);if(started!==snapshot())throw new ReceptionError('background');};
+    try{
+      if(this.settings.mirrorBranch===this.settings.branch)throw new MirrorError('La copia necesita una rama distinta de la de la cola.');
+      const token=this.app.secretStorage?.getSecret(this.settings.secret);if(!token)throw new MirrorError('Falta el token de GitHub en este dispositivo.');
+      const folder=mirrorFolder(this.settings.mirrorFolder,this.app.vault.configDir),state=this.loadMirrorState();
+      const files=this.app.vault.getFiles().filter(file=>file.path.startsWith(folder+'/')&&['md','canvas'].includes(file.extension)).map(file=>({path:file.path,stamp:`${file.stat.mtime}:${file.stat.size}`,read:async()=>{live();return this.app.vault.read(file);}}));
+      const api=async(method:'GET'|'POST'|'PATCH',path:string,body?:unknown):Promise<MirrorResponse>=>{
+        live();
+        const r=await this.request({url:`https://api.github.com/${path}`,method,headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),throw:false});
+        live();const json:unknown=r.status<300?r.json:null;return {status:r.status,json};
+      };
+      const result=await syncMirror({repository:this.settings.repository,branch:this.settings.mirrorBranch,folder,exclude:this.settings.mirrorExclude,configDir:this.app.vault.configDir},files,state,api,manual);
+      try{window.localStorage?.setItem(this.mirrorStorageKey(),JSON.stringify(state.base));}catch{/* The next check compares again. */}
+      if(result.exclude.length!==this.settings.mirrorExclude.length){this.settings.mirrorExclude=result.exclude;await this.persist();}
+      this.mirrorStatus=`${result.total} nota(s) en la copia; ${result.uploaded} enviada(s), ${result.removed} retirada(s).`+(result.skippedSecrets.length?` ${result.skippedSecrets.length} sin enviar porque parecen contener una clave: ${result.skippedSecrets.join(', ')}.`:'')+(result.stale?` ${result.stale} más reciente(s) en la copia que aquí.`:'')+` ${new Date().toLocaleString()}`;
+    }catch(error){
+      if(error instanceof ReceptionError&&error.code==='background')return;
+      this.mirrorStatus=error instanceof MirrorError?error.message:error instanceof ReceptionError?failureText(error.code):'Revisa la carpeta y la rama de la copia.';
+    }
+    if(manual)new Notice(this.mirrorStatus);this.notifyUpdate();
+  }
   async poll(manual=false){
     if(this.running||this.stopped||document.hidden)return;
     const context=this.connectionKey();
@@ -326,6 +365,8 @@ export default class Inbox extends Plugin {
       for(const entry of listing){
         if(this.stopped||!this.settings.enabled)break;
         if(entry.type!=='file'||!entry.name.endsWith('.json'))continue;
+        const settledKey=JSON.stringify([context,entry.name,entry.sha]);
+        if(this.settled.has(settledKey)){delivered++;continue;}
         try{
           if(!/^[a-f0-9]{40}$/.test(entry.sha)||entry.size>MAX_BYTES)throw Error('Tamaño o referencia no válidos');
           const rawBlob:unknown=(await this.get(`git/blobs/${entry.sha}`,token)).json;
@@ -344,7 +385,7 @@ export default class Inbox extends Plugin {
             if(Object.prototype.hasOwnProperty.call(this.ledger,job.id)||Object.prototype.hasOwnProperty.call(this.attachmentLedger,job.id))throw Error('ID ya utilizado');
             const protect=(path:string)=>{guard(path);if(!this.settings.allowChanges)throw Error('Cambios desactivados');};
             const result=await mutations.execute(job,this.operationLedger,mutationDriver(this.app,job.path,protect),()=>this.persist(),digest);
-            if(result.state==='applied'){if(result.replayed)delivered++;else imported++;}else problems++;
+            if(result.state==='applied'){this.settled.add(settledKey);if(result.replayed)delivered++;else imported++;}else problems++;
             this.record({source:entry.name,path:job.path,originalPath:job.path,operation:job.operation,state:result.state==='applied'?(job.operation==='update'?'Actualizada':'En papelera'):'Conflicto',detail:result.detail,backupPath:result.backupPath});await this.persist();continue;
           }
           if(isRecord(envelope)&&envelope.version===3){
@@ -353,7 +394,7 @@ export default class Inbox extends Plugin {
             if(Object.prototype.hasOwnProperty.call(this.ledger,job.id)||Object.prototype.hasOwnProperty.call(this.operationLedger,job.id))throw Error('ID ya utilizado');
             const protect=(path:string,markdown=true)=>{guard(path,markdown);if(!this.settings.allowAttachments)throw Error('Adjuntos desactivados');};
             const result=await attachments.execute(job,this.attachmentLedger,attachmentDriver(this.app,protect,async sha=>{this.active(epoch,context);const b:unknown=(await this.get('git/blobs/'+sha,token)).json;this.active(epoch,context);return b;}),()=>this.persist(),stripIdentity,stamp,noteIdentity,hashData);
-            if(result.state==='applied'){if(result.replayed)delivered++;else imported++;}else problems++;
+            if(result.state==='applied'){this.settled.add(settledKey);if(result.replayed)delivered++;else imported++;}else problems++;
             this.record({source:entry.name,path:job.note?.path??job.files[0].path,originalPath:job.note?.path??job.files[0].path,operation:'attachments',state:result.state==='applied'?'Adjuntos recibidos':'Conflicto',detail:result.detail});await this.persist();continue;
           }
           const job=parseEnvelope(raw,this.app.vault.configDir);
@@ -370,7 +411,7 @@ export default class Inbox extends Plugin {
               guard(p);await this.app.vault.create(p,stamp(content,identity));
             }
           });
-          if(result.startsWith('conflicto')){problems++;this.issues.push(`${job.path}: conflicto; conserva la nota local. Usa otra ruta y un ID nuevo en GitHub.`);} else if(result==='creada')imported++; else delivered++;
+          if(result.startsWith('conflicto')){problems++;this.issues.push(`${job.path}: conflicto; conserva la nota local. Usa otra ruta y un ID nuevo en GitHub.`);} else{this.settled.add(settledKey);if(result==='creada')imported++; else delivered++;}
           this.record({source:entry.name,path:job.path,originalPath:job.path,noteId:identity,contentHash:await digest(job.content),legacyHash:this.ledger[job.id],state:result.startsWith('conflicto')?'Conflicto':result==='creada'?'Importada':'Ya entregada',detail:result.startsWith('conflicto')?'La nota local se conserva. Envía otra ruta.':undefined});
           await this.persist();
         }catch{problems++;this.record({source:entry.name,state:'Bloqueada',detail:'Revisa carpeta permitida, formato, tamaño, ID y conexión.'});await this.persist();this.issues.push(`${entry.name}: bloqueada por ruta, formato, ID, tamaño o error de lectura/escritura.`);} // Never log tokens, remote content or server bodies.
@@ -378,6 +419,7 @@ export default class Inbox extends Plugin {
       this.active(epoch,context);this.lastSuccess=Date.now();this.failureCode=null;this.failures=0;this.nextRetry=0;
       this.status=`${imported} nueva(s), ${delivered} ya entregada(s), ${problems} pendiente(s). ${new Date().toLocaleString()}`;
       if(manual||imported||problems)new Notice(this.status);
+      await this.copyNotes(false,epoch);
     }catch(e){this.applyFailure(epoch!==this.epoch||document.hidden||this.stopped?new ReceptionError('background'):e);if(manual)new Notice(this.status);}
     finally{this.running=false;this.notifyUpdate();if(this.retryPermissions){this.retryPermissions=false;void this.poll(true);}else if(this.resumePending){this.resumePending=false;if(!document.hidden&&!this.stopped)void this.poll();}}
   }
@@ -395,7 +437,11 @@ class InboxSettings extends PluginSettingTab {
       {name:'Permitir lectura de notas',desc:'Solo por relay y desactivado por defecto. ChatGPT puede solicitar notas de las carpetas autorizadas; el contenido vuelve por el relay autenticado.',visible:()=>p.settings.transport==='relay',render:row=>{row.addToggle(t=>t.setValue(p.settings.allowRead).onChange(async value=>{p.settings.allowRead=value;await p.permissionsChanged();}));}},
       {name:'Repositorio GitHub',visible:()=>p.settings.transport==='github',render:row=>{row.addText(t=>t.setPlaceholder('usuario/mi-inbox').setValue(p.settings.repository).onChange(async value=>{p.settings.repository=value.trim();await p.persist();}));}},
       {name:'Rama',visible:()=>p.settings.transport==='github',render:row=>{row.addText(t=>t.setValue(p.settings.branch).onChange(async value=>{p.settings.branch=value.trim();await p.persist();}));}},
-      {name:'Token de solo lectura',desc:'Solo este repositorio, Contents: Read-only. Se configura por dispositivo.',visible:()=>p.settings.transport==='github',render:row=>{row.addComponent(c=>new SecretComponent(this.app,c).setValue(p.settings.secret).onChange(async value=>{await p.selectGithubSecret(value);}));}},
+      {name:'Token de GitHub',desc:'Solo este repositorio. Contents: Read-only, o Read and write si activas la copia de lectura. Se configura por dispositivo.',visible:()=>p.settings.transport==='github',render:row=>{row.addComponent(c=>new SecretComponent(this.app,c).setValue(p.settings.secret).onChange(async value=>{await p.selectGithubSecret(value);}));}},
+      {name:'Copia de lectura en GitHub',desc:'Envía una carpeta a otra rama del mismo repositorio, que debe ser privado, para que una IA pueda leerla. El token necesita Contents: Read and write. Las notas y su historial quedan en GitHub.',visible:()=>p.settings.transport==='github',render:row=>{row.addToggle(t=>t.setValue(p.settings.mirror).onChange(async value=>{p.settings.mirror=value;await p.persist();}));}},
+      {name:'Carpeta de la copia',desc:'Solo se copian las notas y los lienzos de esta carpeta.',visible:()=>p.settings.transport==='github',render:row=>{row.addText(t=>t.setPlaceholder('Carpeta').setValue(p.settings.mirrorFolder).onChange(async value=>{p.settings.mirrorFolder=value.trim();await p.persist();}));}},
+      {name:'Rama de la copia',desc:'Debe contener el archivo .copiaignore con las rutas que no se copian.',visible:()=>p.settings.transport==='github',render:row=>{row.addText(t=>t.setValue(p.settings.mirrorBranch).onChange(async value=>{p.settings.mirrorBranch=value.trim();await p.persist();}));}},
+      {name:'Copiar ahora',desc:p.mirrorStatus,visible:()=>p.settings.transport==='github',render:row=>{row.addButton(b=>b.setButtonText('Copiar').onClick(async()=>{await p.copyNotes(true);this.update();}));}},
       {type:'group',heading:'Carpetas permitidas',items:folderDefinitions(p,()=>this.update())},
       {name:'Intervalo (segundos)',desc:'Mínimo 60. Solo con Obsidian abierto y activo.',render:row=>{row.addText(t=>t.setValue(String(p.settings.interval)).onChange(async value=>{const n=Number(value);if(Number.isFinite(n)&&n>=60&&n<=86400){p.settings.interval=n;await p.persist();}}));}},
       ...p.issues.map(issue=>({name:issue})),

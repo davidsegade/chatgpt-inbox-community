@@ -1,3 +1,12 @@
+# 0.7.0 — copia de lectura en GitHub
+
+- Nueva opción Copia de lectura en GitHub, desactivada por defecto: envía una carpeta elegida a otra rama del mismo repositorio privado para que una IA pueda leer las notas actuales. Nada de esa rama se escribe en la bóveda.
+- No envía nada si el repositorio no es privado o si falta la lista de exclusiones `.copiaignore`. Omite las notas que parecen contener una clave.
+- Un dispositivo que no ha terminado de sincronizar no reemplaza notas más recientes, y retirar más de la mitad de la copia exige pulsar Copiar.
+- La cola de GitHub ya no se descarga entera en cada comprobación.
+- La copia necesita un token con Contents: Read and write. Quien no la active puede seguir con el token de solo lectura. Relay y Lite no cambian.
+- Comprobado en un iPhone: creación de una nota y envío a la copia. El resto de la aceptación móvil sigue pendiente.
+
 # 0.6.0 — lectura autorizada en relay
 
 - Incorpora leer_nota y consultar_lectura por el relay autenticado, con respuesta caducable y restricción a carpetas autorizadas.

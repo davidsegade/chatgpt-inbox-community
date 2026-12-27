@@ -31,6 +31,18 @@ See [extended request schemas](EXTENDED-REQUESTS.md). Files and note content int
 
 Do not run two receivers on the same queue. For migration from the private `chatgpt-inbox` ID, retain a local backup, preserve the existing ledger/history and selected secret identifier, set the configured repository/branch, and enable the new permissions only if requested. Disable the old receiver, then enable Community and verify version, one note, an edit/conflict, trash/restore and image/file integrity on the actual iPhone. Copying settings does not transfer the device credential. Do not remove the backup until mobile acceptance is complete.
 
+## Read copy in GitHub (0.7.0)
+
+In **Advanced GitHub**, **Copia de lectura en GitHub** (off by default) publishes one folder to a separate branch of the same **private** repository, so an AI client with access to that repository can read current notes. The copy is one way: nothing from that branch is written to the vault.
+
+- Create the branch first (default name `copia-notas`) and add a `.copiaignore` file at its root with one vault path per line, for example `Projects/Private`. Lines starting with `#` are comments; the file may hold only a comment if nothing is excluded. Without the file nothing is sent. Exclusions are remembered locally and only accumulate.
+- Notes that appear to contain a credential are skipped and named in the status. This is a safety net, not a guarantee; exclude sensitive notes explicitly.
+- The token needs Contents: Read and write on that repository. The plugin checks that the repository is private before sending.
+- A device that has not finished synchronizing does not replace newer notes. Removing more than half of the copy requires **Copiar ahora**.
+- Checked with one iPhone: a queued note was created in the vault and reached the copy. The copy updates only while Obsidian is active. Notes and their previous versions remain in the repository history.
+
+Settled requests are no longer downloaded again on every check in the same session.
+
 ## Requirements and connection options
 
 Obsidian 1.14.5 or later. The plugin is built for desktop and mobile, without Node.js or Electron dependencies in its installable bundle. **Obsidian must be open and active to receive notes**; iOS background delivery is not supported. The Mac does not need to be on when the receiving plugin is running on the iPhone.
@@ -95,7 +107,7 @@ The test button requires the operator to update the separate relay to 0.4.4. Old
 
 Lite produces an `obsidian://new` link locally. Open the link deliberately; it does not provide a remote receipt. Anyone who sees the link can read its encoded content. Long links or title conflicts should be checked before use.
 
-Advanced GitHub mode reads request JSON files using GET requests to the repository you configure. Obsidian uses a fine-grained Contents read-only token. A separate writer must create those requests: do not assume that a ChatGPT GitHub connection can write. The wizard supplies the required request format and allowed folders. Paths are relative to the vault, without its name. Do not put private content in a public repository.
+Advanced GitHub mode reads request JSON files using GET requests to the repository you configure. Obsidian uses a fine-grained Contents read-only token; only the optional read copy needs Read and write. A separate writer must create those requests: do not assume that a ChatGPT GitHub connection can write. The wizard supplies the required request format and allowed folders. Paths are relative to the vault, without its name. Do not put private content in a public repository.
 
 ## Data and privacy
 
